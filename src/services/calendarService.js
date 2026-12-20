@@ -2,6 +2,7 @@
 const { google } = require('googleapis');
 const { getAuthenticatedClient } = require('../lib/googleAuth');
 const { query } = require('../db/postgres');
+const { findSlots } = require('./availability');
 
 /**
  * Sync upcoming calendar events from Google Calendar
@@ -68,6 +69,17 @@ async function syncCalendarEvents(userId) {
     }
   }
 
+  // Google leaves deleted events out of the list, so anything we hold in this window that it
+  // did not return is gone. Skipped if the list was cut off at maxResults.
+  if (!res.data.nextPageToken) {
+    await query(
+      `UPDATE calendar_events SET status = 'cancelled', synced_at = NOW()
+       WHERE user_id = $1 AND start_time >= $2 AND start_time < $3
+         AND status <> 'cancelled' AND NOT (google_event_id = ANY($4))`,
+      [userId, now, weekAhead, events.map(e => e.id)]
+    );
+  }
+
   return { total: events.length, synced };
 }
 
@@ -113,4 +125,34 @@ async function checkConflicts(userId, startTime, endTime) {
   return res.rows;
 }
 
-module.exports = { syncCalendarEvents, createCalendarEvent, checkConflicts };
+/**
+ * Live busy times from Google for the user and anyone whose calendar they can see.
+ * `hidden` lists attendees whose availability Google would not share.
+ */
+async function getBusy(userId, from, to, attendees = []) {
+  const auth = await getAuthenticatedClient(userId);
+  const calendar = google.calendar({ version: 'v3', auth });
+  const res = await calendar.freebusy.query({
+    requestBody: {
+      timeMin: new Date(from).toISOString(),
+      timeMax: new Date(to).toISOString(),
+      items: ['primary', ...attendees].map(id => ({ id }))
+    }
+  });
+  const calendars = res.data.calendars || {};
+  if (!calendars.primary || calendars.primary.errors?.length) throw new Error('Could not read your Google Calendar');
+  return {
+    busy: Object.values(calendars).flatMap(c => c.busy || []),
+    hidden: attendees.filter(a => !calendars[a] || calendars[a].errors?.length)
+  };
+}
+
+/** Suggest meeting slots that are free for everyone whose calendar is visible */
+async function suggestSlots(userId, { durationMin, days, attendees, timezone }) {
+  const from = new Date(Date.now() + 60 * 60 * 1000); // at least an hour's notice
+  const to = new Date(from.getTime() + days * 24 * 60 * 60 * 1000);
+  const { busy, hidden } = await getBusy(userId, from, to, attendees);
+  return { slots: findSlots({ busy, from, to, durationMin, timezone }), hidden };
+}
+
+module.exports = { syncCalendarEvents, createCalendarEvent, checkConflicts, getBusy, suggestSlots };

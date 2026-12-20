@@ -2,7 +2,8 @@
 const express = require('express');
 const { query } = require('../db/postgres');
 const { syncGmailInbox } = require('../services/gmailService');
-const { triageEmail } = require('../agents/emailTriage');
+const { triageEmails, saveTriage } = require('../agents/emailTriage');
+const { judgePriority } = require('../agents/priority');
 const { isUuid, toInt } = require('../lib/validate');
 
 const router = express.Router();
@@ -27,7 +28,7 @@ router.get('/', async (req, res, next) => {
     const result = await query(
       `SELECT id, gmail_message_id, from_address, from_name, subject, snippet,
               received_at, triage_label, triage_priority, triage_summary,
-              triage_actions, status, processed_at
+              triage_actions, priority_reasons, requires_response, deadline, status, processed_at
        FROM emails WHERE ${conditions.join(' AND ')}
        ORDER BY triage_priority ASC, received_at DESC
        LIMIT $${i++} OFFSET $${i++}`,
@@ -92,17 +93,10 @@ router.post('/:id/triage', async (req, res, next) => {
     );
     if (!emailRes.rows.length) return res.status(404).json({ error: 'Not found' });
 
-    const email = emailRes.rows[0];
-    const triage = await triageEmail(email);
-
-    await query(
-      `UPDATE emails SET triage_label=$1, triage_priority=$2, triage_summary=$3,
-       triage_actions=$4, ai_model=$5, ai_tokens_used=$6, ai_latency_ms=$7,
-       status='triaged', processed_at=NOW() WHERE id=$8`,
-      [triage.label, triage.priority, triage.summary,
-       JSON.stringify(triage.actions), triage.aiModel,
-       triage.tokensUsed, triage.latencyMs, req.params.id]
-    );
+    const reply = await triageEmails(emailRes.rows);
+    const triage = reply.results[0];
+    if (!triage) return res.status(502).json({ error: 'The AI gave an unusable answer. Please try again.' });
+    await saveTriage(req.params.id, triage, reply);
 
     res.json({ ok: true, triage });
   } catch (err) { next(err); }
@@ -118,6 +112,22 @@ router.patch('/:id/status', async (req, res, next) => {
     const result = await query(
       'UPDATE emails SET status=$1 WHERE id=$2 AND user_id=$3',
       [status, req.params.id, req.session.userId]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'Email not found' });
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+// POST /api/emails/:id/urgent — user override; kept when priorities are refreshed
+router.post('/:id/urgent', async (req, res, next) => {
+  try {
+    const signals = { userMarked: true };
+    const { priority, reasons } = judgePriority({ label: 'urgent', signals });
+    const result = await query(
+      `UPDATE emails SET triage_label = 'urgent', triage_priority = $1, priority_reasons = $2,
+              signals = COALESCE(signals, '{}') || $3::jsonb, status = 'triaged', processed_at = NOW()
+       WHERE id = $4 AND user_id = $5`,
+      [priority, JSON.stringify(reasons), JSON.stringify(signals), req.params.id, req.session.userId]
     );
     if (!result.rowCount) return res.status(404).json({ error: 'Email not found' });
     res.json({ ok: true });

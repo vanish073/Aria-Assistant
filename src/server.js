@@ -21,6 +21,7 @@ const session    = require('express-session');
 const path       = require('path');
 
 const { connectDB, pool } = require('./db/postgres');
+const { migrate }         = require('./db/migrate');
 const { redisClient }     = require('./lib/redis');
 const { startWorkers }    = require('./jobs/workers');
 const { startCronJobs }   = require('./jobs/cron');
@@ -143,6 +144,7 @@ app.use((err, req, res, _next) => {
 async function boot() {
   try {
     await connectDB();
+    await migrate();
     console.log('✓ PostgreSQL connected');
 
     await redisClient.ping();

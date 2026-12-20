@@ -18,4 +18,14 @@ function parseRange(start, end) {
   return range.start <= range.end ? range : null; // Invalid Date compares false
 }
 
-module.exports = { isUuid, toInt, parseRange };
+/** A timezone name the runtime knows, or UTC */
+function validTimezone(tz) {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+    return typeof tz === 'string' ? tz : 'UTC';
+  } catch { return 'UTC'; }
+}
+
+const isEmail = v => typeof v === 'string' && v.length <= 254 && /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(v);
+
+module.exports = { isUuid, toInt, parseRange, validTimezone, isEmail };

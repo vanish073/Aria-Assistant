@@ -6,11 +6,14 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "lint": "find src public scripts -name '*.js' -print0 | xargs -0 -n1 node --check && echo '✓ All files ok'",
+    "lint": "find src public scripts bench test -name '*.js' -print0 | xargs -0 -n1 node --check && echo '✓ All files ok'",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f",
     "docker:reset": "docker compose down -v && docker compose up -d",
+    "test": "node --test",
+    "bench": "node bench/run.js",
+    "bench:live": "node bench/run.js --live",
     "setup:db": "node scripts/setup-db.js"
   },
   "dependencies": {
@@ -26,9 +29,11 @@
     "groq-sdk": "^0.9.0",
     "helmet": "^7.1.0",
     "ioredis": "^5.3.2",
+    "luxon": "^3.7.2",
     "pg": "^8.11.5"
   },
   "devDependencies": {
+    "gpt-tokenizer": "^4.1.2",
     "nodemon": "^3.1.0"
   },
   "engines": {

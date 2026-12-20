@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS emails (
   triage_priority INTEGER DEFAULT 5, -- 1 (highest) to 10 (lowest)
   triage_summary TEXT,
   triage_actions JSONB DEFAULT '[]',
+  priority_reasons JSONB DEFAULT '[]',    -- why it got that priority, shown in the UI
+  requires_response BOOLEAN DEFAULT FALSE,
+  deadline TIMESTAMPTZ,
+  signals JSONB DEFAULT '{}',             -- facts from the headers: bulk, cc, starred, ...
+  detail_summary TEXT,                    -- full summary, written the first time it is asked for
   ai_model VARCHAR(100),
   ai_tokens_used INTEGER DEFAULT 0,
   ai_latency_ms INTEGER,
