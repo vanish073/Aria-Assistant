@@ -175,6 +175,7 @@ function initials(n = '') { return n.split(' ').map(w => w[0] || '').join('').sl
 
 let emailFilter = '';
 let emailsById  = new Map();
+let inboxEmpty  = false;
 let openEmailId = null; // the expanded row; kept open when the list refreshes
 
 function setFilter(label) {
@@ -192,6 +193,7 @@ async function loadEmails() {
     if (stale()) return;
     const emails = data.emails || [];
     emailsById = new Map(emails.map(e => [e.id, e]));
+    inboxEmpty = !filter && !emails.length;
 
     if (!emails.length) {
       list.innerHTML = filter
@@ -646,6 +648,12 @@ document.addEventListener('keydown', e => {
 // ── Boot ──────────────────────────────────────────────────────────
 async function init() {
   await Promise.all([loadUser(), loadHealth(), loadMetrics(), loadEmails(), loadCalendar(), loadAudit()]);
+  // First visit: fetch the inbox now instead of waiting for the next background sync
+  if (inboxEmpty) {
+    const list = document.getElementById('left-list');
+    if (list && currentView === 'emails') list.innerHTML = '<div class="empty">Fetching your inbox…<br>This can take a minute.</div>';
+    await triggerSync();
+  }
 }
 
 init();
