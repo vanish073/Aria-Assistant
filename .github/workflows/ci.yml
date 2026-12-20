@@ -35,6 +35,9 @@ jobs:
       - name: Syntax check
         run: npm run lint
 
+      - name: Tests
+        run: npm test
+
       # 5 — Check that required env keys are listed in .env.example
       #     (guards against someone adding a new required var and forgetting to document it)
       - name: Validate .env.example completeness

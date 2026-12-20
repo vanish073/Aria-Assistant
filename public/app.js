@@ -117,7 +117,7 @@ function updateDonut(emails = {}) {
   const urgent   = Number(emails.urgent  ?? 0);
   const meetings = Number(emails.meeting ?? 0);
   const pending  = Number(emails.pending ?? 0);
-  const other    = Math.max(total - urgent - meetings - pending, 0);
+  const other    = Math.max(total - urgent - meetings, 0);
 
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   set('leg-urgent',  urgent);
@@ -131,7 +131,6 @@ function updateDonut(emails = {}) {
     { val: urgent,           color: '#e85555', label: 'Urgent' },
     { val: meetings,         color: '#4d87f5', label: 'Meeting' },
     { val: other,            color: '#27c992', label: 'Other' },
-    { val: pending,          color: '#333',    label: 'Pending' },
   ].filter(s => s.val > 0);
 
   const cx = 50, cy = 50, r = 36, stroke = 10;
@@ -175,6 +174,8 @@ function avatarBg(name = '') {
 function initials(n = '') { return n.split(' ').map(w => w[0] || '').join('').slice(0, 2).toUpperCase() || '?'; }
 
 let emailFilter = '';
+let emailsById  = new Map();
+let openEmailId = null; // the expanded row; kept open when the list refreshes
 
 function setFilter(label) {
   emailFilter = label;
@@ -190,6 +191,7 @@ async function loadEmails() {
     const data = await api(`/api/emails?limit=40${filter ? `&label=${encodeURIComponent(filter)}` : ''}`);
     if (stale()) return;
     const emails = data.emails || [];
+    emailsById = new Map(emails.map(e => [e.id, e]));
 
     if (!emails.length) {
       list.innerHTML = filter
@@ -206,7 +208,12 @@ async function loadEmails() {
         : '';
       const isUrgent = e.triage_label === 'urgent';
 
-      return `<div class="email-row${isUrgent ? ' urgent' : ''}">
+      const pri = e.triage_priority ?? 5;
+      const reasons = (e.priority_reasons || []).join(' · ');
+      const isOpen = e.id === openEmailId;
+
+      return `<div class="email-row${isUrgent ? ' urgent' : ''}" data-id="${esc(e.id)}" role="button" tabindex="0" aria-expanded="${isOpen}">
+        <div class="pri p${pri <= 2 ? 'high' : pri <= 4 ? 'mid' : 'low'}" title="Priority ${esc(pri)} of 10. ${esc(reasons)}">P${esc(pri)}</div>
         <div class="email-av" style="background:${bg};color:${fg}">${esc(initials(e.from_name))}</div>
         <div class="email-body">
           <div class="email-top">
@@ -216,8 +223,8 @@ async function loadEmails() {
           <div class="email-subject">${esc(e.subject || '(no subject)')}</div>
           <div class="email-preview">${esc(e.triage_summary || e.snippet || '')}</div>
         </div>
-        <div class="tag" style="background:${tagBg};color:${tagFg}">${tagChar}</div>
-      </div>`;
+        <div class="tag" title="${esc(e.triage_label || '')}" style="background:${tagBg};color:${tagFg}">${tagChar}</div>
+      </div>${isOpen ? emailDetail(e) : ''}`;
     }).join('');
   } catch (e) {
     if (stale()) return;
@@ -225,10 +232,53 @@ async function loadEmails() {
   }
 }
 
+function emailDetail(e) {
+  const due   = e.deadline ? new Date(e.deadline).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : '';
+  const steps = (e.triage_actions || []).map(a => `<li>${esc(a)}</li>`).join('');
+  return `<div class="email-detail" data-id="${esc(e.id)}">
+    <div><b>Why P${esc(e.triage_priority ?? 5)}:</b> ${esc((e.priority_reasons || []).join(' · ') || 'Not judged yet')}</div>
+    ${due ? `<div><b>Due:</b> ${esc(due)}</div>` : ''}
+    ${steps ? `<div><b>Next steps:</b><ul>${steps}</ul></div>` : ''}
+    <div class="msg-actions">
+      <button class="action-btn" data-act="summarize">Summarize</button>
+      <button class="action-btn schedule" data-act="schedule">Find a time</button>
+      ${e.triage_label === 'urgent' ? '' : '<button class="action-btn" data-act="urgent">Mark urgent</button>'}
+      <button class="action-btn archive" data-act="archive">Archive</button>
+    </div>
+  </div>`;
+}
+
+function toggleEmail(id) {
+  openEmailId = openEmailId === id ? null : id;
+  loadEmails();
+}
+
+async function emailAction(act, e) {
+  if (act === 'summarize') return summarizeEmail(e);
+  if (act === 'schedule') {
+    return offerSlots({ title: (e.subject || 'Meeting').replace(/^(re|fwd?):\s*/i, ''), duration: 30, attendees: [e.from_address] });
+  }
+  return handleCopilotAction({ type: act === 'urgent' ? 'mark-urgent' : act, ids: [e.id] });
+}
+
+document.getElementById('left-list')?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-act]');
+  const e   = emailsById.get(ev.target.closest('[data-id]')?.dataset.id);
+  if (!e) return;
+  if (btn) emailAction(btn.dataset.act, e);
+  else if (ev.target.closest('.email-row')) toggleEmail(e.id);
+});
+document.getElementById('left-list')?.addEventListener('keydown', ev => {
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList.contains('email-row')) {
+    ev.preventDefault();
+    toggleEmail(ev.target.dataset.id);
+  }
+});
+
 function updateSummaryBar({ total = 0, urgent = 0, meeting = 0, pending = 0 } = {}) {
   const el = document.getElementById('ai-summary-text');
   if (el) el.textContent = Number(total)
-    ? `${urgent} urgent · ${meeting} meeting request${Number(meeting) !== 1 ? 's' : ''} · ${pending} pending triage`
+    ? `${urgent} urgent · ${meeting} meeting request${Number(meeting) !== 1 ? 's' : ''} · ${pending} awaiting AI`
     : 'No emails — connect Gmail and sync.';
 }
 
@@ -366,7 +416,7 @@ function injectGreeting() {
   appendAria(`Good ${period}, ${currentUserName}.\n\nI have access to your inbox, calendar, and activity log.\n\nAsk me to summarise your day, find urgent emails, or draft a reply.`);
 }
 
-function appendAria(text, actions = []) {
+function appendAria(text, actions = [], note = '') {
   const msgs = document.getElementById('copilot-messages');
   if (!msgs) return;
 
@@ -375,7 +425,7 @@ function appendAria(text, actions = []) {
 
   const label  = document.createElement('div');
   label.className = 'msg-label';
-  label.textContent = 'ARIA';
+  label.textContent = note ? `ARIA · ${note}` : 'ARIA';
 
   const bubble = document.createElement('div');
   bubble.className  = 'msg-aria-bubble';
@@ -391,7 +441,10 @@ function appendAria(text, actions = []) {
       const b       = document.createElement('button');
       b.className   = `action-btn ${a.type}`;
       b.textContent = a.label;
-      b.addEventListener('click', () => handleCopilotAction(a));
+      b.addEventListener('click', () => {
+        if (a.type === 'book') b.disabled = true; // a double click must not book twice
+        handleCopilotAction(a);
+      });
       row.appendChild(b);
     });
     wrap.appendChild(row);
@@ -443,7 +496,7 @@ async function sendMessage() {
     const res = await fetch('/api/copilot/chat', {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ message: msg, history: chatHistory.slice(-10) })
+      body:    JSON.stringify({ message: msg, history: chatHistory.slice(-10), timezone: TIMEZONE })
     });
 
     document.getElementById('thinking')?.remove();
@@ -453,7 +506,7 @@ async function sendMessage() {
       appendAria(`Error: ${err.error || res.status}`);
     } else {
       const data = await res.json();
-      appendAria(data.reply, data.actions || []);
+      appendAria(data.reply, data.actions || [], tokenNote(data));
       chatHistory.push({ role: 'user', content: msg });
       chatHistory.push({ role: 'assistant', content: data.reply });
       if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
@@ -475,7 +528,85 @@ function quickSend(prompt) {
   sendMessage();
 }
 
+const TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+function tokenNote({ tokensUsed, cached }) {
+  return cached ? 'saved summary, 0 tokens' : tokensUsed ? `${tokensUsed} tokens` : '0 tokens';
+}
+
+async function summarizeEmail(e) {
+  if (isCopilotBusy) return;
+  isCopilotBusy = true;
+  appendUser(`Summarize: ${e.subject || '(no subject)'}`);
+  showThinking();
+  try {
+    const data = await api(`/api/copilot/summarize/${encodeURIComponent(e.id)}`, { method: 'POST' });
+    document.getElementById('thinking')?.remove();
+    appendAria(data.summary, [], tokenNote(data));
+    chatHistory.push({ role: 'user', content: `Summarize the email "${e.subject}"` }, { role: 'assistant', content: data.summary });
+  } catch (err) {
+    document.getElementById('thinking')?.remove();
+    appendAria(`Could not summarize: ${err.message}`);
+  } finally {
+    isCopilotBusy = false;
+  }
+}
+
+// ── Scheduling: show free slots, then book only after a second click ──
+const slotTime = s => new Date(s).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+async function offerSlots({ title, duration = 30, attendees = [] }) {
+  const who = attendees.length ? ` with ${attendees.join(', ')}` : '';
+  showThinking();
+  try {
+    const params = new URLSearchParams({ duration, attendees: attendees.join(','), tz: TIMEZONE });
+    const { slots, hidden } = await api(`/api/calendar/availability?${params}`);
+    document.getElementById('thinking')?.remove();
+    const caveat = hidden.length ? `\n\nI can't see the calendar of ${hidden.join(', ')}, so these are times when you are free.` : '';
+    if (!slots.length) return appendAria(`No free ${duration}-minute slot in the next 7 days.${caveat}`);
+    appendAria(`Free ${duration}-minute slots for "${title}"${who}:${caveat}`,
+      slots.map(s => ({ type: 'pick-slot', label: slotTime(s.start), slot: s, title, attendees })));
+  } catch (err) {
+    document.getElementById('thinking')?.remove();
+    appendAria(`Could not check your calendar: ${err.message}`);
+  }
+}
+
+async function bookSlot({ slot, title, attendees }) {
+  try {
+    await api('/api/calendar/events', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ title, startTime: slot.start, endTime: slot.end, attendeeEmails: attendees })
+    });
+    appendAria(`Booked "${title}" for ${slotTime(slot.start)}.${attendees.length ? ` Invite sent to ${attendees.join(', ')}.` : ''}`);
+    loadCalendar();
+    loadMetrics();
+  } catch (err) {
+    appendAria(`Not booked: ${err.message}`);
+  }
+}
+
 async function handleCopilotAction(action) {
+  if (action.type === 'schedule') return offerSlots(action);
+  if (action.type === 'pick-slot') {
+    const who = action.attendees.length ? ` and email an invite to ${action.attendees.join(', ')}` : '';
+    return appendAria(`Book "${action.title}" for ${slotTime(action.slot.start)}${who}?`,
+      [{ ...action, type: 'book', label: action.attendees.length ? 'Book and send invite' : 'Book it' }]);
+  }
+  if (action.type === 'book') return bookSlot(action);
+  if (action.type === 'mark-urgent') {
+    try {
+      await Promise.all(action.ids.map(id => api(`/api/emails/${encodeURIComponent(id)}/urgent`, { method: 'POST' })));
+      appendAria(`Marked ${action.ids.length} email${action.ids.length !== 1 ? 's' : ''} urgent.`);
+      loadLeftPanel();
+      loadMetrics();
+    } catch {
+      appendAria('Could not mark as urgent. Please try again.');
+    }
+    return;
+  }
+
   if (action.type === 'draft-reply') {
     // Show the draft directly in chat, don't re-ask the copilot
     appendAria(`Draft reply:\n\nSubject: ${action.subject || ''}\n\n${action.body || ''}`);

@@ -797,3 +797,32 @@ nav {
 }
 
 .err { color: var(--red) !important; }
+
+/* ── Priority badge and expanded email ───────────────────────────── */
+.pri {
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: var(--mono);
+  width: 26px;
+  padding: 3px 0;
+  text-align: center;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.pri.phigh { background: var(--red-s);   color: var(--red); }
+.pri.pmid  { background: var(--amber-s); color: var(--amber); }
+.pri.plow  { background: var(--s3);      color: var(--text2); }
+
+.email-row:focus-visible { outline: 1px solid var(--blue); outline-offset: -1px; }
+
+.email-detail {
+  padding: 10px 16px 12px 52px;
+  border-bottom: 1px solid var(--border);
+  background: var(--s1);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text2);
+}
+.email-detail b  { color: var(--text); font-weight: 600; }
+.email-detail ul { margin-left: 16px; }
+.action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
