@@ -68,7 +68,7 @@
       <div class="topbar-title">Executive Command Center</div>
       <div class="chip" id="chip-user">—</div>
       <div class="chip" id="chip-health">Checking…</div>
-      <div class="chip" id="chip-model">Groq · Llama</div>
+      <div class="chip" id="chip-model">Groq</div>
       <div id="clock">—</div>
     </div>
 
@@ -109,11 +109,19 @@
         <div class="panel-head">
           <div class="panel-title" id="left-title">Email Triage</div>
           <button class="btn" id="sync-btn" onclick="triggerSync()">↻ Sync</button>
-          <button class="btn primary" onclick="showFilterMenu()">Filter</button>
+          <select class="btn primary emails-only" aria-label="Filter emails by label" onchange="setFilter(this.value)">
+            <option value="">All</option>
+            <option value="urgent">Urgent</option>
+            <option value="meeting">Meeting</option>
+            <option value="action">Action</option>
+            <option value="info">Info</option>
+            <option value="newsletter">Newsletter</option>
+            <option value="spam">Spam</option>
+          </select>
         </div>
 
         <!-- Inbox health score bar (like reference image) -->
-        <div class="score-bar-wrap">
+        <div class="score-bar-wrap emails-only">
           <div class="score-row">
             <div class="score-label">Inbox Health Score</div>
             <div class="score-val" id="inbox-score-val">—</div>
@@ -126,12 +134,12 @@
           </div>
         </div>
 
-        <div class="ai-band">
+        <div class="ai-band emails-only">
           <div class="ai-badge">◈ AI Analysis</div>
           <div class="ai-text" id="ai-summary-text">Loading…</div>
         </div>
 
-        <div class="scroll" id="email-list">
+        <div class="scroll" id="left-list">
           <div class="empty">Loading emails…</div>
         </div>
       </div>
@@ -149,7 +157,7 @@
           <div class="donut-legend">
             <div class="legend-row"><span class="legend-dot" style="background:#ef4444"></span>Urgent<span class="legend-val" id="leg-urgent">—</span></div>
             <div class="legend-row"><span class="legend-dot" style="background:#3b82f6"></span>Meeting<span class="legend-val" id="leg-meeting">—</span></div>
-            <div class="legend-row"><span class="legend-dot" style="background:#22c55e"></span>Triaged<span class="legend-val" id="leg-triaged">—</span></div>
+            <div class="legend-row"><span class="legend-dot" style="background:#22c55e"></span>Other<span class="legend-val" id="leg-other">—</span></div>
             <div class="legend-row"><span class="legend-dot" style="background:#333"></span>Pending<span class="legend-val" id="leg-pending">—</span></div>
           </div>
         </div>

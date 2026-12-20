@@ -15,13 +15,11 @@ async function syncGmailInbox(userId, maxResults = 50) {
   const listRes = await gmail.users.messages.list({
     userId: 'me',
     maxResults,
-    q: 'is:inbox -category:promotions -category:social'
+    q: 'in:inbox -category:promotions -category:social'
   });
 
   const messages = listRes.data.messages || [];
-  if (!messages.length) return { fetched: 0 };
-
-  const newEmailIds = [];
+  let newEmails = 0;
 
   for (const { id: msgId } of messages) {
     try {
@@ -46,7 +44,6 @@ async function syncGmailInbox(userId, maxResults = 50) {
 
       const subject = getHeader('Subject');
       const from = getHeader('From');
-      const dateStr = getHeader('Date');
 
       // Parse from header: "Name <email>"
       const fromMatch = from.match(/^(.*?)\s*<(.+?)>$/);
@@ -74,30 +71,39 @@ async function syncGmailInbox(userId, maxResults = 50) {
           userId, msgId, msg.threadId,
           fromAddress, fromName, subject,
           msg.snippet || '', bodyText.substring(0, 10000),
-          dateStr ? new Date(dateStr) : new Date()
+          // Gmail's own receive time; the Date header is sender-supplied and can be malformed
+          msg.internalDate ? new Date(Number(msg.internalDate)) : new Date()
         ]
       );
 
-      if (insertRes.rows.length) {
-        newEmailIds.push(insertRes.rows[0].id);
-      }
+      newEmails += insertRes.rows.length;
     } catch (err) {
       console.error(`[Gmail] Error fetching message ${msgId}:`, err.message);
     }
   }
 
-  // Queue triage job if new emails found
-  if (newEmailIds.length > 0) {
+  // Queue everything still pending, not just new mail, so emails that failed
+  // earlier (e.g. Groq quota ran out) are picked up again.
+  const pending = await query(
+    `SELECT id FROM emails WHERE user_id = $1 AND status = 'pending'
+     ORDER BY received_at DESC LIMIT $2`,
+    [userId, maxResults]
+  );
+  if (pending.rows.length) {
     await emailQueue.add('triage_batch', {
       userId,
-      emailIds: newEmailIds
+      emailIds: pending.rows.map(r => r.id)
     }, {
-      attempts: 3,
-      backoff: { type: 'exponential', delay: 5000 }
+      // One batch per user at a time: BullMQ ignores an add whose jobId still exists.
+      // Finished jobs are removed so the next sync can queue again, which is also the retry.
+      jobId: `triage-${userId}`,
+      attempts: 1,
+      removeOnComplete: true,
+      removeOnFail: true
     });
   }
 
-  return { fetched: messages.length, newEmails: newEmailIds.length };
+  return { fetched: messages.length, newEmails };
 }
 
 module.exports = { syncGmailInbox };

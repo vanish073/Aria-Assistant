@@ -1,10 +1,7 @@
 'use strict';
-const Groq = require('groq-sdk');
 const { query } = require('../db/postgres');
 const { writeAudit } = require('../middleware/audit');
-
-const client = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.1-8b-instant';
+const { completeJson, TRIAGE_MODEL } = require('../lib/groq');
 
 const TRIAGE_SYSTEM_PROMPT = `You are ARIA, an AI executive assistant specializing in email triage.
 Analyze each email and return ONLY valid JSON with this exact structure:
@@ -19,10 +16,37 @@ Analyze each email and return ONLY valid JSON with this exact structure:
 }
 No markdown, no explanation, only the JSON object.`;
 
+const LABELS = ['urgent', 'meeting', 'action', 'info', 'newsletter', 'spam'];
+
+/** The model does not always stick to the schema; coerce its reply to what the DB expects */
+function normaliseTriage(raw) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const label = String(t.label || '').toLowerCase().trim();
+  const priority = Math.round(Number(t.priority));
+  return {
+    ...t,
+    label: LABELS.includes(label) ? label : 'info',
+    priority: priority >= 1 && priority <= 10 ? priority : 5,
+    summary: typeof t.summary === 'string' ? t.summary : '',
+    actions: Array.isArray(t.actions) ? t.actions.filter(a => typeof a === 'string') : []
+  };
+}
+
+// Groq's base limits for the default model are 10 requests and 8K tokens a minute.
+// The slot is shared by all concurrent batches.
+const MIN_GAP_MS = parseInt(process.env.GROQ_TRIAGE_DELAY_MS || '8000');
+let nextSlot = 0;
+async function waitForSlot() {
+  const now = Date.now();
+  const slot = Math.max(now, nextSlot);
+  nextSlot = slot + MIN_GAP_MS;
+  if (slot > now) await new Promise(r => setTimeout(r, slot - now));
+}
+
 /**
- * Triage a single email using Groq (free tier: 14,400 requests/day)
+ * Triage a single email (a row from the emails table) using Groq
  */
-async function triageEmail({ subject, fromAddress, fromName, snippet, bodyText }) {
+async function triageEmail({ subject, from_address: fromAddress, from_name: fromName, snippet, body_text: bodyText }) {
   const start = Date.now();
 
   const userMessage = `
@@ -32,11 +56,10 @@ Subject: ${subject || '(no subject)'}
 ${(bodyText || snippet || '').substring(0, 2000)}
 `.trim();
 
-  const completion = await client.chat.completions.create({
-    model: GROQ_MODEL,
-    max_tokens: 512,
+  const completion = await completeJson({
+    model: TRIAGE_MODEL,
+    maxTokens: 1024,
     temperature: 0.1,             // Low temp = consistent JSON output
-    response_format: { type: 'json_object' }, // Forces valid JSON from Groq
     messages: [
       { role: 'system', content: TRIAGE_SYSTEM_PROMPT },
       { role: 'user',   content: userMessage }
@@ -57,8 +80,8 @@ ${(bodyText || snippet || '').substring(0, 2000)}
   }
 
   return {
-    ...parsed,
-    aiModel: completion.model || GROQ_MODEL,
+    ...normaliseTriage(parsed),
+    aiModel: completion.model || TRIAGE_MODEL,
     tokensUsed: completion.usage?.total_tokens || 0,
     latencyMs
   };
@@ -77,7 +100,10 @@ async function batchTriageEmails(userId, emailIds = []) {
         [emailId, userId]
       );
       if (!emailRes.rows.length) continue;
+      // Skip anything already triaged or archived since the job was queued
+      if (emailRes.rows[0].status !== 'pending') continue;
 
+      await waitForSlot();
       const triage = await triageEmail(emailRes.rows[0]);
 
       await query(
@@ -88,7 +114,7 @@ async function batchTriageEmails(userId, emailIds = []) {
          WHERE id = $8`,
         [
           triage.label, triage.priority, triage.summary,
-          JSON.stringify(triage.actions || []),
+          JSON.stringify(triage.actions),
           triage.aiModel, triage.tokensUsed, triage.latencyMs,
           emailId
         ]
@@ -96,12 +122,10 @@ async function batchTriageEmails(userId, emailIds = []) {
 
       results.processed++;
       results.tokensUsed += triage.tokensUsed || 0;
-
-      // Respect Groq free tier: ~30 req/min
-      await new Promise(r => setTimeout(r, 200));
     } catch (err) {
       console.error(`[Triage] Failed email ${emailId}:`, err.message);
       results.failed++;
+      if (err.status === 429) break; // out of quota: the rest would fail too
     }
   }
 
@@ -113,6 +137,10 @@ async function batchTriageEmails(userId, emailIds = []) {
     details: results
   });
 
+  // Report the job as failed. The emails stay pending, so the next sync queues them again.
+  if (results.failed) {
+    throw new Error(`Triage stopped or failed: ${results.processed} of ${emailIds.length} emails done`);
+  }
   return results;
 }
 

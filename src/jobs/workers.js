@@ -3,6 +3,7 @@ const { Worker } = require('bullmq');
 const { createRedisConnection } = require('../lib/redis');
 const { batchTriageEmails } = require('../agents/emailTriage');
 const { syncCalendarEvents } = require('../services/calendarService');
+const { syncGmailInbox } = require('../services/gmailService');
 const { query } = require('../db/postgres');
 
 async function startWorkers() {
@@ -12,7 +13,10 @@ async function startWorkers() {
   const emailWorker = new Worker('email-triage', async (job) => {
     const { userId } = job.data;
     const emailIds = job.data.emailIds || [];
-    console.log(`[Worker:email] Processing ${emailIds.length} emails for user ${userId}`);
+    const isSync = job.name === 'manual_sync'; // fetches from Gmail, which queues its own triage batch
+    console.log(isSync
+      ? `[Worker:email] Syncing Gmail for user ${userId}`
+      : `[Worker:email] Processing ${emailIds.length} emails for user ${userId}`);
 
     const logRes = await query(
       `INSERT INTO job_logs (job_id, job_name, job_type, status, user_id, payload, started_at)
@@ -22,12 +26,14 @@ async function startWorkers() {
     const logId = logRes.rows[0]?.id;
 
     try {
-      const result = await batchTriageEmails(userId, emailIds);
+      const result = isSync
+        ? await syncGmailInbox(userId)
+        : await batchTriageEmails(userId, emailIds);
       await query(
         `UPDATE job_logs SET status='completed', result=$1, completed_at=NOW(),
          duration_ms=EXTRACT(EPOCH FROM (NOW()-started_at))*1000, tokens_used=$2
          WHERE id=$3`,
-        [JSON.stringify(result), result.tokensUsed, logId]
+        [JSON.stringify(result), result.tokensUsed || 0, logId]
       );
       return result;
     } catch (err) {

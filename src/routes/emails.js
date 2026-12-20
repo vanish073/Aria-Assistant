@@ -3,19 +3,24 @@ const express = require('express');
 const { query } = require('../db/postgres');
 const { syncGmailInbox } = require('../services/gmailService');
 const { triageEmail } = require('../agents/emailTriage');
+const { isUuid, toInt } = require('../lib/validate');
 
 const router = express.Router();
+
+router.param('id', (req, res, next, id) =>
+  isUuid(id) ? next() : res.status(404).json({ error: 'Email not found' }));
 
 // GET /api/emails — list triaged emails
 router.get('/', async (req, res, next) => {
   try {
-    const { label, status, limit = 50, offset = 0 } = req.query;
+    const { label, status, limit, offset } = req.query;
     const conditions = ['user_id = $1'];
     const filterParams = [req.session.userId];
     let i = 2;
 
     if (label) { conditions.push(`triage_label = $${i++}`); filterParams.push(label); }
     if (status) { conditions.push(`status = $${i++}`); filterParams.push(status); }
+    else { conditions.push("status <> 'archived'"); }
 
     // FIX: Keep filter params separate so count query uses the same params
     // without the pagination (limit/offset) appended.
@@ -26,7 +31,7 @@ router.get('/', async (req, res, next) => {
        FROM emails WHERE ${conditions.join(' AND ')}
        ORDER BY triage_priority ASC, received_at DESC
        LIMIT $${i++} OFFSET $${i++}`,
-      [...filterParams, parseInt(limit), parseInt(offset)]
+      [...filterParams, toInt(limit, 50, 200), toInt(offset, 0)]
     );
 
     // FIX: Use filterParams directly (not a broken slice) for the count query
@@ -110,10 +115,11 @@ router.patch('/:id/status', async (req, res, next) => {
     const valid = ['pending', 'triaged', 'archived', 'actioned'];
     if (!valid.includes(status)) return res.status(400).json({ error: 'Invalid status' });
 
-    await query(
+    const result = await query(
       'UPDATE emails SET status=$1 WHERE id=$2 AND user_id=$3',
       [status, req.params.id, req.session.userId]
     );
+    if (!result.rowCount) return res.status(404).json({ error: 'Email not found' });
     res.json({ ok: true });
   } catch (err) { next(err); }
 });

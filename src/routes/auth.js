@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const express = require('express');
 const { google } = require('googleapis');
 const { getAuthUrl, createOAuthClient, SCOPES } = require('../lib/googleAuth');
@@ -8,18 +9,27 @@ const { writeAudit } = require('../middleware/audit');
 const router = express.Router();
 
 // Step 1: Redirect to Google consent screen
-router.get('/google', (req, res) => {
-  const url = getAuthUrl();
-  res.redirect(url);
+router.get('/google', (req, res, next) => {
+  const state = crypto.randomBytes(16).toString('hex');
+  req.session.oauthState = state;
+  // Save before redirecting so the callback is sure to find the state
+  req.session.save(err => (err ? next(err) : res.redirect(getAuthUrl(state))));
 });
 
 // Step 2: Google redirects back with code
 router.get('/google/callback', async (req, res) => {
-  const { code, error } = req.query;
+  const { code, error, state } = req.query;
 
   if (error || !code) {
-    return res.status(400).send(`OAuth error: ${error || 'missing code'}`);
+    // text/plain: `error` comes from the URL and must not be rendered as HTML
+    return res.status(400).type('text/plain').send(`OAuth error: ${error || 'missing code'}`);
   }
+
+  // Reject callbacks that this browser session did not start (login CSRF)
+  if (!state || state !== req.session.oauthState) {
+    return res.status(400).type('text/plain').send('Sign-in expired or was not started here. Go to /auth/google to try again.');
+  }
+  delete req.session.oauthState;
 
   try {
     // FIX: exchangeCodeForTokens handles the getToken call internally.
@@ -63,7 +73,9 @@ router.get('/google/callback', async (req, res) => {
       [user.id, encAccessToken, encRefreshToken, expiry, SCOPES]
     );
 
-    // Set session
+    // New session ID on login, so a pre-login ID cannot be reused (session fixation)
+    await new Promise((resolve, reject) =>
+      req.session.regenerate(err => (err ? reject(err) : resolve())));
     req.session.userId = user.id;
     req.session.userEmail = user.email;
     req.session.userName = user.name;
@@ -80,7 +92,7 @@ router.get('/google/callback', async (req, res) => {
     res.redirect('/');
   } catch (err) {
     console.error('[Auth] OAuth callback error:', err);
-    res.status(500).send(`Authentication failed: ${err.message}`);
+    res.status(500).type('text/plain').send(`Authentication failed: ${err.message}`);
   }
 });
 

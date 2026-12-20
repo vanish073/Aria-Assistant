@@ -11,6 +11,7 @@ function buildRedisConfig() {
       host: url.hostname,
       port: parseInt(url.port) || 6379,
     };
+    if (url.username) cfg.username = decodeURIComponent(url.username);
     if (url.password) cfg.password = decodeURIComponent(url.password);
     if (url.protocol === 'rediss:') cfg.tls = {};  // Upstash TLS
     return cfg;

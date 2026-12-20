@@ -1,6 +1,18 @@
 'use strict';
 require('dotenv').config();
 
+// Check required env vars before loading anything else: some modules (e.g. the
+// Groq client) throw on import when their key is missing.
+const REQUIRED_ENV = [
+  'SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI',
+  'ENCRYPTION_KEY', 'GROQ_API_KEY', 'DATABASE_URL'
+];
+const missingEnv = REQUIRED_ENV.filter(k => !process.env[k]);
+if (missingEnv.length) {
+  console.error(`\n❌ Missing required environment variables:\n   ${missingEnv.join(', ')}\n   Copy .env.example to .env and fill them in.\n`);
+  process.exit(1);
+}
+
 const express    = require('express');
 const helmet     = require('helmet');
 const compression = require('compression');
@@ -12,6 +24,7 @@ const { connectDB, pool } = require('./db/postgres');
 const { redisClient }     = require('./lib/redis');
 const { startWorkers }    = require('./jobs/workers');
 const { startCronJobs }   = require('./jobs/cron');
+const { TRIAGE_MODEL }    = require('./lib/groq');
 
 const authRoutes      = require('./routes/auth');
 const emailRoutes     = require('./routes/emails');
@@ -69,7 +82,8 @@ app.use(session({
 }));
 
 // ── Static files ──────────────────────────────────────────────────
-app.use(express.static(path.join(__dirname, '..', 'public')));
+// index: false so that '/' reaches dashboardRoutes, which sends signed-out users to login
+app.use(express.static(path.join(__dirname, '..', 'public'), { index: false }));
 
 // ── Global middleware ─────────────────────────────────────────────
 app.use(rateLimiter);
@@ -103,7 +117,7 @@ app.get('/health', async (req, res) => {
 
   res.status(httpStatus).json({
     status: httpStatus === 200 ? 'ok' : 'degraded',
-    model: process.env.GROQ_MODEL || 'llama-3.1-8b-instant',
+    model: TRIAGE_MODEL,
     ...status,
     ts: new Date().toISOString()
   });
@@ -127,14 +141,6 @@ app.use((err, req, res, _next) => {
 
 // ── Boot ──────────────────────────────────────────────────────────
 async function boot() {
-  // Guard required env vars at startup — fail fast with a clear message
-  const required = ['SESSION_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'ENCRYPTION_KEY', 'GROQ_API_KEY'];
-  const missing  = required.filter(k => !process.env[k]);
-  if (missing.length) {
-    console.error(`\n❌ Missing required environment variables:\n   ${missing.join(', ')}\n   Copy .env.example to .env and fill them in.\n`);
-    process.exit(1);
-  }
-
   try {
     await connectDB();
     console.log('✓ PostgreSQL connected');
