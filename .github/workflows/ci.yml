@@ -18,31 +18,28 @@ jobs:
     steps:
       # 1 — Check out the code
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      # 2 — Set up Node (matches our engines field in package.json)
+      # 2 — Set up Node
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
 
       # 3 — Install dependencies (ci is faster and stricter than install)
       - name: Install dependencies
         run: npm ci
 
-      # 4 — Syntax-check every JS file (catches typos / broken imports)
+      # 4 — Syntax-check every JS file (catches typos)
       - name: Syntax check
-        run: |
-          echo "Checking all source files..."
-          find src -name "*.js" -print0 | xargs -0 node --check
-          echo "✓ All files passed syntax check"
+        run: npm run lint
 
       # 5 — Check that required env keys are listed in .env.example
       #     (guards against someone adding a new required var and forgetting to document it)
       - name: Validate .env.example completeness
         run: |
-          required="SESSION_SECRET GROQ_API_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET ENCRYPTION_KEY DATABASE_URL REDIS_URL"
+          required="SESSION_SECRET GROQ_API_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REDIRECT_URI ENCRYPTION_KEY DATABASE_URL REDIS_URL"
           missing=""
           for key in $required; do
             if ! grep -q "^$key=" .env.example; then

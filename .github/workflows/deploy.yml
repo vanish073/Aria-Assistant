@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # ── Railway deploys automatically on push to main ─────────────
       # Nothing extra needed here — Railway watches the repo.

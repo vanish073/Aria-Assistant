@@ -12,7 +12,11 @@ function getKey() {
     console.warn('[Encryption] WARNING: using insecure default key — set ENCRYPTION_KEY in .env');
     return Buffer.from('0'.repeat(64), 'hex');
   }
-  return Buffer.from(raw, 'hex');
+  const key = Buffer.from(raw, 'hex');
+  if (key.length !== 32) {
+    throw new Error('ENCRYPTION_KEY must be 32 bytes, written as 64 hex characters');
+  }
+  return key;
 }
 
 const KEY = getKey();

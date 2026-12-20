@@ -21,13 +21,14 @@ const SCOPES = [
 ];
 
 /**
- * Generate the Google OAuth consent URL
+ * Generate the Google OAuth consent URL. `state` ties the callback to this session.
  */
-function getAuthUrl() {
+function getAuthUrl(state) {
   const oauth2Client = createOAuthClient();
   return oauth2Client.generateAuthUrl({
     access_type: 'offline',
     scope: SCOPES,
+    state,
     prompt: 'consent' // always get refresh_token
   });
 }
@@ -83,12 +84,16 @@ async function getAuthenticatedClient(userId) {
 
   // Auto-refresh and persist new tokens
   oauth2Client.on('tokens', async (tokens) => {
-    if (tokens.access_token) {
+    if (!tokens.access_token) return;
+    try {
       await query(
         `UPDATE oauth_tokens SET access_token = $1, token_expiry = $2, updated_at = NOW()
          WHERE user_id = $3 AND provider = 'google'`,
         [encrypt(tokens.access_token), tokens.expiry_date ? new Date(tokens.expiry_date) : null, userId]
       );
+    } catch (err) {
+      // Nothing awaits this listener, so a throw here would crash the process
+      console.error('[Auth] Could not save refreshed token:', err.message);
     }
   });
 

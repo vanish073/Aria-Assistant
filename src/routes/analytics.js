@@ -2,6 +2,8 @@
 const express = require('express');
 const { query } = require('../db/postgres');
 
+const { toInt } = require('../lib/validate');
+
 const router = express.Router();
 
 // GET /api/analytics/overview — dashboard summary stats
@@ -14,10 +16,11 @@ router.get('/overview', async (req, res, next) => {
         `SELECT
            COUNT(*) as total,
            COUNT(*) FILTER (WHERE status = 'triaged') as triaged,
+           COUNT(*) FILTER (WHERE status = 'pending') as pending,
            COUNT(*) FILTER (WHERE triage_label = 'urgent') as urgent,
            COUNT(*) FILTER (WHERE triage_label = 'meeting') as meeting,
            COUNT(*) FILTER (WHERE processed_at >= NOW() - INTERVAL '24 hours') as last_24h
-         FROM emails WHERE user_id = $1`,
+         FROM emails WHERE user_id = $1 AND status <> 'archived'`,
         [userId]
       ),
       query(
@@ -62,14 +65,14 @@ router.get('/overview', async (req, res, next) => {
 // GET /api/analytics/audit — audit log
 router.get('/audit', async (req, res, next) => {
   try {
-    const { limit = 100, offset = 0 } = req.query;
+    const { limit, offset } = req.query;
     const result = await query(
       `SELECT al.id, al.actor, al.action, al.resource_type, al.resource_id,
               al.details, al.ip_address, al.created_at
        FROM audit_log al
-       WHERE al.user_id = $1 OR al.actor IN ('system', 'agent:email-triage', 'agent:calendar')
+       WHERE al.user_id = $1 OR (al.user_id IS NULL AND al.actor = 'system')
        ORDER BY al.created_at DESC LIMIT $2 OFFSET $3`,
-      [req.session.userId, parseInt(limit), parseInt(offset)]
+      [req.session.userId, toInt(limit, 100, 500), toInt(offset, 0)]
     );
     res.json(result.rows);
   } catch (err) { next(err); }

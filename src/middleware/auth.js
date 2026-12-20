@@ -5,7 +5,8 @@
  */
 function requireAuth(req, res, next) {
   if (!req.session || !req.session.userId) {
-    if (req.path.startsWith('/api/')) {
+    // originalUrl, not path: path has the mount prefix (/api/emails) stripped
+    if (req.originalUrl.startsWith('/api/')) {
       return res.status(401).json({ error: 'Unauthorized. Please login via /auth/google' });
     }
     return res.redirect('/auth/google');

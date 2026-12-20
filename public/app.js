@@ -54,7 +54,8 @@ async function loadUser() {
 // ── Health ────────────────────────────────────────────────────────
 async function loadHealth() {
   try {
-    const h  = await api('/health');
+    // Not api(): a degraded server answers 503 with a body we want to read
+    const h  = await (await fetch('/health')).json();
     const el = document.getElementById('chip-health');
     if (!el) return;
     if (h.status === 'ok') {
@@ -65,7 +66,7 @@ async function loadHealth() {
       el.className   = 'chip err';
     }
     const model = document.getElementById('chip-model');
-    if (model) model.textContent = `Groq · ${h.model || 'Llama'}`;
+    if (model) model.textContent = `Groq · ${h.model || '—'}`;
   } catch {
     const el = document.getElementById('chip-health');
     if (el) { el.textContent = '● Offline'; el.className = 'chip err'; }
@@ -89,7 +90,7 @@ async function loadMetrics() {
     set('m-latency', d.tokens?.avg_latency_ms ? `${d.tokens.avg_latency_ms}ms` : '—');
     set('m-jobs',    d.jobs?.completed ?? 0);
 
-    const fail = d.jobs?.failed;
+    const fail = Number(d.jobs?.failed ?? 0);
     set('m-jobs-fail', fail ? `${fail} failed` : '');
     set('email-badge', total);
 
@@ -101,8 +102,8 @@ async function loadMetrics() {
     if (scoreEl) scoreEl.textContent = `${pct}%`;
     if (barEl)   barEl.style.width   = `${pct}%`;
 
-    // Update donut chart
     updateDonut(d.emails);
+    updateSummaryBar(d.emails);
   } catch (e) { console.error('[metrics]', e.message); }
 }
 
@@ -111,18 +112,25 @@ function updateDonut(emails = {}) {
   const canvas = document.getElementById('donut-canvas');
   if (!canvas) return;
 
-  const urgent     = emails.urgent     ?? 0;
-  const meetings   = emails.meetings   ?? 0;
-  const triaged    = (emails.triaged   ?? 0) - urgent - meetings;
-  const pending    = emails.pending    ?? 0;
-  const total      = emails.total      ?? 0;
+  // Postgres COUNT() arrives as strings
+  const total    = Number(emails.total   ?? 0);
+  const urgent   = Number(emails.urgent  ?? 0);
+  const meetings = Number(emails.meeting ?? 0);
+  const pending  = Number(emails.pending ?? 0);
+  const other    = Math.max(total - urgent - meetings - pending, 0);
+
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('leg-urgent',  urgent);
+  set('leg-meeting', meetings);
+  set('leg-other',   other);
+  set('leg-pending', pending);
 
   if (total === 0) { canvas.innerHTML = '<text x="50" y="56" text-anchor="middle" fill="#444" font-size="10" font-family="monospace">No data</text>'; return; }
 
   const segments = [
     { val: urgent,           color: '#e85555', label: 'Urgent' },
     { val: meetings,         color: '#4d87f5', label: 'Meeting' },
-    { val: Math.max(triaged, 0), color: '#27c992', label: 'Triaged' },
+    { val: other,            color: '#27c992', label: 'Other' },
     { val: pending,          color: '#333',    label: 'Pending' },
   ].filter(s => s.val > 0);
 
@@ -166,16 +174,27 @@ function avatarBg(name = '') {
 
 function initials(n = '') { return n.split(' ').map(w => w[0] || '').join('').slice(0, 2).toUpperCase() || '?'; }
 
+let emailFilter = '';
+
+function setFilter(label) {
+  emailFilter = label;
+  loadEmails();
+}
+
 async function loadEmails() {
-  const list = document.getElementById('email-list');
-  if (!list) return;
+  const list = document.getElementById('left-list');
+  if (!list || currentView !== 'emails') return;
+  const filter = emailFilter;
+  const stale  = () => currentView !== 'emails' || emailFilter !== filter;
   try {
-    const data = await api('/api/emails?limit=40');
+    const data = await api(`/api/emails?limit=40${filter ? `&label=${encodeURIComponent(filter)}` : ''}`);
+    if (stale()) return;
     const emails = data.emails || [];
 
     if (!emails.length) {
-      list.innerHTML = '<div class="empty">No emails yet.<br>Click Sync to connect Gmail.</div>';
-      updateSummaryBar([], 0);
+      list.innerHTML = filter
+        ? `<div class="empty">No ${esc(filter)} emails.</div>`
+        : '<div class="empty">No emails yet.<br>Click Sync to fetch your inbox.</div>';
       return;
     }
 
@@ -200,37 +219,36 @@ async function loadEmails() {
         <div class="tag" style="background:${tagBg};color:${tagFg}">${tagChar}</div>
       </div>`;
     }).join('');
-
-    updateSummaryBar(emails, data.total || emails.length);
   } catch (e) {
+    if (stale()) return;
     list.innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
   }
 }
 
-function updateSummaryBar(emails, total) {
-  const urgent   = emails.filter(e => e.triage_label === 'urgent').length;
-  const meetings = emails.filter(e => e.triage_label === 'meeting').length;
-  const pending  = emails.filter(e => e.status === 'pending').length;
+function updateSummaryBar({ total = 0, urgent = 0, meeting = 0, pending = 0 } = {}) {
   const el = document.getElementById('ai-summary-text');
-  if (el) el.textContent = total
-    ? `${urgent} urgent · ${meetings} meeting request${meetings !== 1 ? 's' : ''} · ${pending} pending triage`
+  if (el) el.textContent = Number(total)
+    ? `${urgent} urgent · ${meeting} meeting request${Number(meeting) !== 1 ? 's' : ''} · ${pending} pending triage`
     : 'No emails — connect Gmail and sync.';
 }
 
 // ── Calendar ──────────────────────────────────────────────────────
 const BAR_COLORS = ['#4d87f5','#e8a020','#e85555','#9270f0','#27c992'];
 
-async function loadCalendar() {
-  const list = document.getElementById('calendar-list');
+// Calendar and audit each appear in the middle column and as a left-panel view
+async function loadCalendar(listId = 'calendar-list') {
+  const list  = document.getElementById(listId);
+  const stale = () => listId === 'left-list' && currentView !== 'calendar';
   if (!list) return;
   try {
     const events = await api('/api/calendar');
+    if (stale()) return;
     if (!events.length) {
       list.innerHTML = '<div class="empty">No upcoming events.</div>';
       return;
     }
-    list.innerHTML = events.slice(0, 6).map((e, i) => {
-      const t   = new Date(e.start_time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    list.innerHTML = events.slice(0, listId === 'left-list' ? undefined : 6).map((e, i) => {
+      const t   = new Date(e.start_time).toLocaleString('en-IN', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
       const att = Array.isArray(e.attendees) ? e.attendees.length : 0;
       return `<div class="cal-row">
         <div class="cal-stripe" style="background:${BAR_COLORS[i % 5]}"></div>
@@ -238,7 +256,7 @@ async function loadCalendar() {
           <div class="cal-title">${esc(e.title)}</div>
           <div class="cal-meta">${esc(t)} · ${att} attendee${att !== 1 ? 's' : ''}${e.ai_scheduled ? ' · AI' : ''}</div>
         </div>
-        <div class="cal-status ${e.status}">${esc(e.status)}</div>
+        <div class="cal-status ${esc(e.status)}">${esc(e.status)}</div>
       </div>`;
     }).join('');
   } catch (e) {
@@ -249,11 +267,13 @@ async function loadCalendar() {
 // ── Audit ─────────────────────────────────────────────────────────
 const logColor = a => /FAIL|ERROR/.test(a) ? '#e85555' : /LOGIN|AUTH/.test(a) ? '#9270f0' : /TRIAGE|AI/.test(a) ? '#4d87f5' : /SYNC|CAL/.test(a) ? '#27c992' : '#e8a020';
 
-async function loadAudit() {
-  const list = document.getElementById('audit-list');
+async function loadAudit(listId = 'audit-list') {
+  const list  = document.getElementById(listId);
+  const stale = () => listId === 'left-list' && currentView !== 'audit';
   if (!list) return;
   try {
-    const logs = await api('/api/analytics/audit?limit=25');
+    const logs = await api(`/api/analytics/audit?limit=${listId === 'left-list' ? 100 : 25}`);
+    if (stale()) return;
     if (!logs.length) { list.innerHTML = '<div class="empty">No activity yet.</div>'; return; }
     list.innerHTML = logs.map(l => {
       const t = new Date(l.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
@@ -268,6 +288,32 @@ async function loadAudit() {
   }
 }
 
+// ── Jobs ──────────────────────────────────────────────────────────
+const JOB_COLORS = { completed: '#27c992', failed: '#e85555', running: '#4d87f5' };
+
+async function loadJobs() {
+  const list  = document.getElementById('left-list');
+  const stale = () => currentView !== 'jobs';
+  if (!list) return;
+  try {
+    const jobs = await api('/api/jobs?limit=50');
+    if (stale()) return;
+    if (!jobs.length) { list.innerHTML = '<div class="empty">No jobs yet.</div>'; return; }
+    list.innerHTML = jobs.map(j => {
+      const t = j.started_at ? new Date(j.started_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+      const detail = j.error_message || (j.duration_ms != null ? `${(j.duration_ms / 1000).toFixed(1)}s` : '');
+      return `<div class="log-row">
+        <div class="log-dot" style="background:${JOB_COLORS[j.status] || '#e8a020'}"></div>
+        <div class="log-ts">${esc(t)}</div>
+        <div class="log-msg" title="${esc(detail)}"><span>${esc(j.job_type)}</span> ${esc(j.status)} ${esc(detail)}</div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    if (stale()) return;
+    list.innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
+  }
+}
+
 // ── Sync ──────────────────────────────────────────────────────────
 async function triggerSync() {
   const btn = document.getElementById('sync-btn');
@@ -275,11 +321,13 @@ async function triggerSync() {
   btn.textContent = '↻ Syncing…';
   btn.disabled    = true;
   try {
-    await Promise.all([
-      fetch('/api/emails/sync',   { method: 'POST' }).catch(() => {}),
-      fetch('/api/calendar/sync', { method: 'POST' }).catch(() => {})
+    const [mail, cal] = await Promise.allSettled([
+      api('/api/emails/sync',   { method: 'POST' }),
+      api('/api/calendar/sync', { method: 'POST' })
     ]);
-    await Promise.all([loadEmails(), loadCalendar(), loadMetrics()]);
+    if (mail.status === 'rejected') appendAria(`Gmail sync failed: ${mail.reason.message}`);
+    if (cal.status  === 'rejected') appendAria(`Calendar sync failed: ${cal.reason.message}`);
+    await Promise.all([loadLeftPanel(), loadCalendar(), loadMetrics()]);
   } finally {
     btn.textContent = '↻ Sync';
     btn.disabled    = false;
@@ -287,6 +335,13 @@ async function triggerSync() {
 }
 
 // ── View switch ───────────────────────────────────────────────────
+function loadLeftPanel() {
+  if (currentView === 'calendar') return loadCalendar('left-list');
+  if (currentView === 'jobs')     return loadJobs();
+  if (currentView === 'audit')    return loadAudit('left-list');
+  return loadEmails();
+}
+
 function switchView(view, el) {
   currentView = view;
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
@@ -294,7 +349,11 @@ function switchView(view, el) {
   const title = document.getElementById('left-title');
   if (title) title.textContent =
     view === 'emails' ? 'Email Triage' : view === 'calendar' ? 'Calendar' : view === 'jobs' ? 'Job Queue' : 'Audit Log';
-  if (view === 'emails') loadEmails();
+  // Filter, score bar and AI summary only apply to emails
+  document.querySelectorAll('.emails-only').forEach(n => { n.hidden = view !== 'emails'; });
+  const list = document.getElementById('left-list');
+  if (list) list.innerHTML = '<div class="empty">Loading…</div>';
+  loadLeftPanel();
 }
 
 // ── ARIA Copilot ──────────────────────────────────────────────────
@@ -424,14 +483,15 @@ async function handleCopilotAction(action) {
     // Actually call the API to archive emails
     try {
       await Promise.all(action.ids.map(id =>
-        fetch(`/api/emails/${id}/status`, {
+        api(`/api/emails/${encodeURIComponent(id)}/status`, {
           method:  'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body:    JSON.stringify({ status: 'archived' })
         })
       ));
       appendAria(`Archived ${action.ids.length} email${action.ids.length !== 1 ? 's' : ''}.`);
-      loadEmails();
+      loadLeftPanel();
+      loadMetrics();
     } catch {
       appendAria('Could not archive — please try again.');
     }
@@ -459,16 +519,4 @@ async function init() {
 
 init();
 // Refresh data every 30s without blocking UI
-setInterval(() => { loadMetrics(); loadAudit(); }, 30_000);
-
-// ── Update donut legend values ────────────────────────────────────
-// Called from loadMetrics via updateDonut
-const _origUpdateDonut = updateDonut;
-function updateDonut(emails = {}) {
-  _origUpdateDonut(emails);
-  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v ?? '—'; };
-  set('leg-urgent',  emails.urgent   ?? 0);
-  set('leg-meeting', emails.meetings ?? 0);
-  set('leg-triaged', emails.triaged  ?? 0);
-  set('leg-pending', emails.pending  ?? 0);
-}
+setInterval(() => { loadMetrics(); loadAudit(); loadLeftPanel(); }, 30_000);

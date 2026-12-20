@@ -1,16 +1,13 @@
 'use strict';
-const Groq = require('groq-sdk');
 const { query } = require('../db/postgres');
-
-const client = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const COPILOT_MODEL = process.env.GROQ_COPILOT_MODEL || process.env.GROQ_MODEL || 'llama-3.1-8b-instant';
+const { completeJson, COPILOT_MODEL } = require('../lib/groq');
 
 // ── Load all user context for the prompt ─────────────────────────
 async function loadContext(userId) {
   const [emailsRes, calRes, analyticsRes, auditRes] = await Promise.allSettled([
-    query(`SELECT from_name, from_address, subject, triage_label, triage_priority,
-                  triage_summary, triage_actions, status, received_at
-           FROM emails WHERE user_id=$1
+    query(`SELECT id, from_name, from_address, subject, triage_label, triage_priority,
+                  triage_summary, triage_actions, snippet, status, received_at
+           FROM emails WHERE user_id=$1 AND status <> 'archived'
            ORDER BY triage_priority ASC NULLS LAST, received_at DESC LIMIT 30`, [userId]),
 
     query(`SELECT title, start_time, end_time, attendees, status, ai_scheduled, google_meet_link
@@ -25,12 +22,16 @@ async function loadContext(userId) {
              COUNT(*) FILTER (WHERE status='pending')::int AS pending,
              COUNT(*) FILTER (WHERE status='triaged')::int AS triaged,
              COALESCE(SUM(ai_tokens_used),0)::int AS tokens_used
-           FROM emails WHERE user_id=$1`, [userId]),
+           FROM emails WHERE user_id=$1 AND status <> 'archived'`, [userId]),
 
     query(`SELECT actor, action, resource_type, created_at
-           FROM audit_logs WHERE user_id=$1
+           FROM audit_log WHERE user_id=$1
            ORDER BY created_at DESC LIMIT 15`, [userId])
   ]);
+
+  for (const r of [emailsRes, calRes, analyticsRes, auditRes]) {
+    if (r.status === 'rejected') console.error('[Copilot] Context query failed:', r.reason.message);
+  }
 
   const emails  = emailsRes.status  === 'fulfilled' ? emailsRes.value.rows  : [];
   const events  = calRes.status     === 'fulfilled' ? calRes.value.rows     : [];
@@ -44,10 +45,8 @@ function formatEmails(emails) {
   if (!emails.length) return 'No emails loaded yet.';
   return emails.map((e, i) => {
     const time = e.received_at ? new Date(e.received_at).toLocaleString() : 'unknown';
-    const actions = (() => {
-      try { return JSON.parse(e.triage_actions || '[]').join(', ') || 'none'; } catch { return 'none'; }
-    })();
-    return `${i + 1}. FROM: ${e.from_name || e.from_address} | SUBJECT: ${e.subject || '(no subject)'} | LABEL: ${e.triage_label || 'pending'} | PRIORITY: ${e.triage_priority || '?'}/10 | SUMMARY: ${e.triage_summary || e.snippet || 'not triaged'} | ACTIONS: ${actions} | TIME: ${time}`;
+    const actions = (e.triage_actions || []).join(', ') || 'none'; // JSONB: already parsed by pg
+    return `${i + 1}. ID: ${e.id} | FROM: ${e.from_name || e.from_address} | SUBJECT: ${e.subject || '(no subject)'} | LABEL: ${e.triage_label || 'pending'} | PRIORITY: ${e.triage_priority || '?'}/10 | SUMMARY: ${e.triage_summary || e.snippet || 'not triaged'} | ACTIONS: ${actions} | TIME: ${time}`;
   }).join('\n');
 }
 
@@ -58,6 +57,11 @@ function formatCalendar(events) {
     const attendees = Array.isArray(e.attendees) ? e.attendees.length : 0;
     return `${i + 1}. TITLE: ${e.title} | TIME: ${start} | ATTENDEES: ${attendees} | STATUS: ${e.status}${e.ai_scheduled ? ' | AI-SCHEDULED' : ''}`;
   }).join('\n');
+}
+
+function formatActivity(audit) {
+  if (!audit.length) return 'No recent activity.';
+  return audit.map(a => `- ${new Date(a.created_at).toLocaleString()}: ${a.actor} ${a.action}`).join('\n');
 }
 
 // ── Main chat function ────────────────────────────────────────────
@@ -81,6 +85,9 @@ ${formatEmails(ctx.emails)}
 === CALENDAR (next 7 days) ===
 ${formatCalendar(ctx.events)}
 
+=== RECENT ACTIVITY ===
+${formatActivity(ctx.audit)}
+
 === INSTRUCTIONS ===
 - Be concise. Use bullet points for lists. 
 - For counts/summaries, lead with the number.
@@ -93,7 +100,7 @@ ${formatCalendar(ctx.events)}
   "actions": []
 }
 
-Actions (only include when genuinely useful):
+Actions (only include when genuinely useful; "ids" must be ID values copied from the EMAILS list):
 - { "type": "archive", "label": "Archive newsletters", "ids": ["email_id"] }
 - { "type": "draft-reply", "label": "Draft reply to X", "subject": "Re: ...", "body": "..." }
 - { "type": "schedule", "label": "Schedule meeting", "title": "...", "time": "..." }
@@ -105,15 +112,18 @@ Keep actions array empty [] if no action is clearly warranted.`;
   // System prompt must be first message in the array (Groq/OpenAI spec)
   const messages = [
     { role: 'system', content: systemPrompt },
-    ...history.slice(-8).map(h => ({ role: h.role, content: h.content })),
+    // history comes from the browser: accept only plain user/assistant turns
+    ...history
+      .filter(h => ['user', 'assistant'].includes(h?.role) && typeof h.content === 'string')
+      .slice(-8)
+      .map(h => ({ role: h.role, content: h.content.slice(0, 1500) })),
     { role: 'user', content: userMessage }
   ];
 
-  const completion = await client.chat.completions.create({
+  const completion = await completeJson({
     model: COPILOT_MODEL,
-    max_tokens: 1024,
+    maxTokens: 2048,
     temperature: 0.4,
-    response_format: { type: 'json_object' },
     messages
   });
 
@@ -127,9 +137,16 @@ Keep actions array empty [] if no action is clearly warranted.`;
     parsed = { reply: raw || 'Sorry, I could not generate a response. Please try again.', actions: [] };
   }
 
+  // Drop email IDs the model made up, and archive actions left with none
+  const knownIds = new Set(ctx.emails.map(e => e.id));
+  const actions = (Array.isArray(parsed?.actions) ? parsed.actions : [])
+    .filter(a => a && typeof a === 'object')
+    .map(a => (Array.isArray(a.ids) ? { ...a, ids: a.ids.filter(id => knownIds.has(id)) } : a))
+    .filter(a => a.type !== 'archive' || a.ids?.length);
+
   return {
-    reply: parsed.reply || 'No response generated.',
-    actions: Array.isArray(parsed.actions) ? parsed.actions : [],
+    reply: parsed?.reply || 'No response generated.',
+    actions,
     tokensUsed: completion.usage?.total_tokens || 0,
     model: completion.model
   };

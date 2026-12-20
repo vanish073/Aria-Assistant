@@ -46,6 +46,9 @@ async function syncCalendarEvents(userId) {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
          ON CONFLICT (user_id, google_event_id) DO UPDATE SET
            title = EXCLUDED.title,
+           description = EXCLUDED.description,
+           location = EXCLUDED.location,
+           google_meet_link = EXCLUDED.google_meet_link,
            start_time = EXCLUDED.start_time,
            end_time = EXCLUDED.end_time,
            attendees = EXCLUDED.attendees,

@@ -3,14 +3,16 @@ const express = require('express');
 const { query } = require('../db/postgres');
 const { syncCalendarEvents, createCalendarEvent, checkConflicts } = require('../services/calendarService');
 
+const { parseRange } = require('../lib/validate');
+
 const router = express.Router();
 
 // GET /api/calendar — upcoming events
 router.get('/', async (req, res, next) => {
   try {
     const { from, to } = req.query;
-    const start = from ? new Date(from) : new Date();
-    const end = to ? new Date(to) : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const range = parseRange(from || Date.now(), to || Date.now() + 7 * 24 * 60 * 60 * 1000);
+    if (!range) return res.status(400).json({ error: 'from and to must be valid dates, with from before to' });
 
     const result = await query(
       `SELECT id, google_event_id, title, description, location,
@@ -18,7 +20,7 @@ router.get('/', async (req, res, next) => {
        FROM calendar_events
        WHERE user_id = $1 AND start_time >= $2 AND start_time <= $3
        ORDER BY start_time ASC`,
-      [req.session.userId, start, end]
+      [req.session.userId, range.start, range.end]
     );
     res.json(result.rows);
   } catch (err) { next(err); }
@@ -38,6 +40,9 @@ router.post('/events', async (req, res, next) => {
     const { title, description, startTime, endTime, attendeeEmails } = req.body;
     if (!title || !startTime || !endTime) {
       return res.status(400).json({ error: 'title, startTime, endTime are required' });
+    }
+    if (!parseRange(startTime, endTime)) {
+      return res.status(400).json({ error: 'startTime and endTime must be valid dates, with startTime first' });
     }
 
     const conflicts = await checkConflicts(req.session.userId, startTime, endTime);
@@ -79,6 +84,7 @@ router.get('/conflicts', async (req, res, next) => {
   try {
     const { start, end } = req.query;
     if (!start || !end) return res.status(400).json({ error: 'start and end required' });
+    if (!parseRange(start, end)) return res.status(400).json({ error: 'start and end must be valid dates, with start first' });
     const conflicts = await checkConflicts(req.session.userId, start, end);
     res.json({ hasConflict: conflicts.length > 0, conflicts });
   } catch (err) { next(err); }
