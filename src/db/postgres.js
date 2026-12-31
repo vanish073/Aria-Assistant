@@ -4,7 +4,8 @@ const { Pool } = require('pg');
 // Neon (and most managed Postgres) requires SSL in production.
 // The pg driver reads sslmode from the connection string automatically,
 // but we also set ssl: true as an explicit fallback.
-const sslConfig = process.env.NODE_ENV === 'production'
+// Render's internal database URL has no TLS, so render.yaml sets DATABASE_SSL=false.
+const sslConfig = process.env.NODE_ENV === 'production' && process.env.DATABASE_SSL !== 'false'
   ? { rejectUnauthorized: false } // Neon uses self-signed certs
   : false;
 

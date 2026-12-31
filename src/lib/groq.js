@@ -21,4 +21,18 @@ function completeJson({ model, maxTokens, temperature, messages }) {
   });
 }
 
-module.exports = { completeJson, TRIAGE_MODEL, COPILOT_MODEL };
+/** Chat completion that may call tools. Used by the chat agent, which answers in plain text. */
+function completeWithTools({ model, maxTokens, temperature, messages, tools, reasoning = 'low', signal }) {
+  client ??= new Groq({ apiKey: process.env.GROQ_API_KEY });
+  return client.chat.completions.create({
+    model,
+    temperature,
+    messages,
+    // Without tools the model has to answer in words
+    ...(tools ? { tools, tool_choice: 'auto' } : {}),
+    max_completion_tokens: maxTokens,
+    ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: reasoning } : {})
+  }, { signal, maxRetries: 0 }); // a stopped question cancels the request in flight. The agent retries itself, so the chat can say it is waiting
+}
+
+module.exports = { completeJson, completeWithTools, TRIAGE_MODEL, COPILOT_MODEL };

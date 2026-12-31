@@ -33,6 +33,9 @@ const calendarRoutes  = require('./routes/calendar');
 const jobRoutes       = require('./routes/jobs');
 const analyticsRoutes = require('./routes/analytics');
 const copilotRoutes   = require('./routes/copilot');
+const planRoutes      = require('./routes/plan');
+const promiseRoutes   = require('./routes/promises');
+const ruleRoutes      = require('./routes/rules');
 const dashboardRoutes = require('./routes/dashboard');
 
 const { requireAuth }  = require('./middleware/auth');
@@ -47,12 +50,9 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc:     ["'self'", "'unsafe-inline'"],
-      scriptSrcAttr: ["'unsafe-inline'"],
-      styleSrc:      ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-      fontSrc:       ["'self'", 'https://fonts.gstatic.com'],
-      
-      imgSrc:     ["'self'", 'data:', 'https:'],
+      scriptSrc:  ["'self'"],
+      styleSrc:   ["'self'", "'unsafe-inline'"], // menus and toasts position themselves with inline styles
+      imgSrc:     ["'self'", 'data:'],
       connectSrc: ["'self'"]
     }
   }
@@ -83,8 +83,11 @@ app.use(session({
 }));
 
 // ── Static files ──────────────────────────────────────────────────
-// index: false so that '/' reaches dashboardRoutes, which sends signed-out users to login
-app.use(express.static(path.join(__dirname, '..', 'public'), { index: false }));
+// Built by `npm run build` from web/. File names in assets/ contain a hash of the content, so browsers can keep them.
+const dist = path.join(__dirname, '..', 'dist');
+app.use('/assets', express.static(path.join(dist, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }));
+// The two pages come from dashboardRoutes, which picks one by whether you are signed in
+app.use(express.static(dist, { index: false, extensions: false }));
 
 // ── Global middleware ─────────────────────────────────────────────
 app.use(rateLimiter);
@@ -97,6 +100,9 @@ app.use('/api/calendar',  requireAuth, calendarRoutes);
 app.use('/api/jobs',      requireAuth, jobRoutes);
 app.use('/api/analytics', requireAuth, analyticsRoutes);
 app.use('/api/copilot',  requireAuth, copilotRoutes);
+app.use('/api/plan',     requireAuth, planRoutes);
+app.use('/api/promises', requireAuth, promiseRoutes);
+app.use('/api/rules',    requireAuth, ruleRoutes);
 app.use('/',              dashboardRoutes);
 
 // ── Health check ──────────────────────────────────────────────────
@@ -129,7 +135,7 @@ app.use((req, res) => {
   if (req.path.startsWith('/api/')) {
     return res.status(404).json({ error: 'Not found' });
   }
-  res.status(404).sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+  res.redirect('/');
 });
 
 // ── Global error handler ──────────────────────────────────────────
@@ -163,7 +169,11 @@ async function boot() {
     });
 
     // ── Graceful shutdown ─────────────────────────────────────────
+    let stopping = false;
     const shutdown = async (signal) => {
+      // Hosts can send the signal more than once; closing the pool twice throws
+      if (stopping) return;
+      stopping = true;
       console.log(`\n${signal} received — shutting down gracefully…`);
       server.close(async () => {
         await pool.end();

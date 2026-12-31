@@ -4,13 +4,14 @@ const { completeJson, COPILOT_MODEL } = require('../lib/groq');
 const { cleanBody } = require('../lib/emailText');
 const { isEmail } = require('../lib/validate');
 const { matchIntent, buildDigest } = require('./digest');
+const { runAgent } = require('./agentService');
 
 // ── Load the user's inbox and calendar ────────────────────────────
 async function loadContext(userId) {
   const [emails, events, stats, audit] = await Promise.all([
     query(`SELECT id, from_name, from_address, subject, snippet, body_text, triage_label, triage_priority,
                   triage_summary, triage_actions, priority_reasons, requires_response, deadline, status, received_at
-           FROM emails WHERE user_id=$1 AND status <> 'archived'
+           FROM emails WHERE user_id=$1 AND status NOT IN ('archived', 'actioned')
            ORDER BY triage_priority ASC NULLS LAST, received_at DESC LIMIT 100`, [userId]),
     query(`SELECT title, start_time, end_time, attendees
            FROM calendar_events WHERE user_id=$1 AND status <> 'cancelled'
@@ -19,7 +20,7 @@ async function loadContext(userId) {
     query(`SELECT COUNT(*)::int AS total_emails,
                   COUNT(*) FILTER (WHERE triage_label='urgent')::int AS urgent,
                   COUNT(*) FILTER (WHERE status='pending')::int AS pending
-           FROM emails WHERE user_id=$1 AND status <> 'archived'`, [userId]),
+           FROM emails WHERE user_id=$1 AND status NOT IN ('archived', 'actioned')`, [userId]),
     query(`SELECT actor, action, created_at FROM audit_log WHERE user_id=$1
            ORDER BY created_at DESC LIMIT 10`, [userId])
   ]);
@@ -129,29 +130,18 @@ function parseJson(raw) {
 }
 
 // ── Main chat function ────────────────────────────────────────────
-async function copilotChat(userId, userName, message, history = [], timezone = 'UTC') {
-  const ctx = await loadContext(userId);
-
+/**
+ * The common questions are answered from stored results, with no AI call.
+ * Everything else goes to the agent, which looks things up in as many steps as it needs.
+ * (buildChatMessages above is the older one-shot prompt, still measured by bench/run.js.)
+ */
+async function copilotChat(userId, userName, message, history = [], timezone = 'UTC', { onStep, signal } = {}) {
   const intent = matchIntent(message);
   if (intent) {
-    return { reply: buildDigest(intent, { ...ctx, timezone }), actions: [], tokensUsed: 0, model: 'digest' };
+    const ctx = await loadContext(userId);
+    return { reply: buildDigest(intent, { ...ctx, timezone }), actions: [], steps: [], tokensUsed: 0, model: 'digest' };
   }
-
-  const completion = await completeJson({
-    model: COPILOT_MODEL,
-    maxTokens: 2048,
-    temperature: 0.4,
-    messages: buildChatMessages({ ctx, userName, message, history, timezone })
-  });
-  const raw = completion.choices[0]?.message?.content;
-  const parsed = parseJson(raw);
-
-  return {
-    reply: (typeof parsed?.reply === 'string' && parsed.reply) || 'Sorry, I could not work that out. Please try rephrasing.',
-    actions: sanitizeActions(parsed?.actions, ctx, message),
-    tokensUsed: completion.usage?.total_tokens || 0,
-    model: completion.model
-  };
+  return runAgent({ userId, userName, message, history, timezone, onStep, signal });
 }
 
 // ── Summary of one email ──────────────────────────────────────────

@@ -14,7 +14,7 @@ function htmlToText(html) {
  * Drop what the AI does not need to read: quoted replies, signatures, footers, long links.
  * Keeps the start of the message, which is where the request usually is.
  */
-function cleanBody(text, maxChars = 1200) {
+function cleanBody(text, maxChars = 1200, { paragraphs = false } = {}) {
   let t = (text || '').replace(/\r\n?/g, '\n');
 
   // Everything from the first reply header or signature marker onwards.
@@ -31,10 +31,32 @@ function cleanBody(text, maxChars = 1200) {
     .join('\n')
     .replace(/https?:\/\/([^\s/>)]+)[^\s>)]*/g, '$1') // keep only the domain
     .replace(/[ \t]+/g, ' ')
-    .replace(/\s*\n\s*\n\s*/g, '\n')
+    .replace(/\s*\n\s*\n\s*/g, paragraphs ? '\n\n' : '\n') // blank lines only help human readers
     .trim();
 
   return t.length > maxChars ? `${t.slice(0, maxChars)}…` : t;
 }
 
-module.exports = { cleanBody, htmlToText };
+/** Text of a Gmail message payload, falling back to its HTML part */
+function messageText(payload) {
+  let text = '', html = '';
+  const walk = part => {
+    const data = part.body?.data && Buffer.from(part.body.data, 'base64').toString('utf8');
+    if (data && part.mimeType === 'text/plain') text += data;
+    if (data && part.mimeType === 'text/html') html += data;
+    part.parts?.forEach(walk);
+  };
+  if (payload) walk(payload);
+  return text.trim() ? text : htmlToText(html);
+}
+
+/** 'Priya Nair <priya@x.com>' -> { name, address } */
+function parseAddress(value) {
+  const m = /^(.*?)\s*<(.+?)>\s*$/.exec(value.trim());
+  return m ? { name: m[1].replace(/"/g, '').trim(), address: m[2] } : { name: value.trim(), address: value.trim() };
+}
+
+/** First address of a To header; names may contain commas: '"Iyer, Meera" <m@x.com>, b@y.com' */
+const firstAddress = header => parseAddress(header.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)[0]);
+
+module.exports = { cleanBody, htmlToText, messageText, parseAddress, firstAddress };

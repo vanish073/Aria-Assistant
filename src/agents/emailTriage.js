@@ -4,6 +4,7 @@ const { writeAudit } = require('../middleware/audit');
 const { completeJson, TRIAGE_MODEL } = require('../lib/groq');
 const { cleanBody } = require('../lib/emailText');
 const { LABELS, judgePriority } = require('./priority');
+const { rescore } = require('../services/teachService');
 
 // Several emails per request: Groq limits requests per day, and the instructions are sent once
 const BATCH_SIZE = Math.max(1, parseInt(process.env.TRIAGE_BATCH_SIZE || '5'));
@@ -142,6 +143,8 @@ async function batchTriageEmails(userId, emailIds = []) {
       if (err.status === 400) for (const e of batch) await recordMiss(e.id); // the model could not produce valid JSON
     }
   }
+
+  if (results.processed) await rescore(userId); // apply what the user has taught
 
   await writeAudit({
     userId,

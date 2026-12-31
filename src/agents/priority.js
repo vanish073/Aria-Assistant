@@ -14,7 +14,8 @@ const LABEL_REASON = {
 };
 const HOUR = 60 * 60 * 1000;
 
-function judgePriority({ label, requiresResponse, deadline, signals = {}, now = new Date() }) {
+/** `taught` is [{ points, reason }]: what the user's own corrections add or take away */
+function judgePriority({ label, requiresResponse, deadline, signals = {}, taught = [], now = new Date() }) {
   if (signals.userMarked) return { priority: 1, reasons: ['Marked urgent by you'] };
 
   let score = LABEL_POINTS[label] ?? LABEL_POINTS.info;
@@ -37,6 +38,9 @@ function judgePriority({ label, requiresResponse, deadline, signals = {}, now = 
     if (signals.cc)             add(-10, 'You are only copied in');
     if (signals.bulk)           add(-15, 'Sent to a mailing list');
   }
+
+  // Outside the block above: a user can decide that a newsletter matters
+  for (const t of taught) add(t.points, t.reason);
 
   return { priority: Math.min(10, Math.max(1, 10 - Math.floor(score / 10))), reasons };
 }
@@ -98,4 +102,4 @@ function ruleTriage({ subject = '', text = '', signals = {}, receivedAt = new Da
   return { label, confident, requiresResponse, deadline, ...judgePriority({ label, requiresResponse, deadline, signals, now }) };
 }
 
-module.exports = { LABELS, judgePriority, extractSignals, ruleTriage };
+module.exports = { LABELS, WORDS, judgePriority, extractSignals, ruleTriage, findDeadline };

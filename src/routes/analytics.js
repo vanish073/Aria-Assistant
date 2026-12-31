@@ -19,8 +19,12 @@ router.get('/overview', async (req, res, next) => {
            COUNT(*) FILTER (WHERE status = 'pending') as pending,
            COUNT(*) FILTER (WHERE triage_label = 'urgent') as urgent,
            COUNT(*) FILTER (WHERE triage_label = 'meeting') as meeting,
+           COUNT(*) FILTER (WHERE triage_label = 'action') as action,
+           COUNT(*) FILTER (WHERE triage_label = 'info') as info,
+           COUNT(*) FILTER (WHERE triage_label = 'newsletter') as newsletter,
+           COUNT(*) FILTER (WHERE triage_label = 'spam') as spam,
            COUNT(*) FILTER (WHERE processed_at >= NOW() - INTERVAL '24 hours') as last_24h
-         FROM emails WHERE user_id = $1 AND status <> 'archived'`,
+         FROM emails WHERE user_id = $1 AND status NOT IN ('archived', 'actioned')`,
         [userId]
       ),
       query(
@@ -56,8 +60,7 @@ router.get('/overview', async (req, res, next) => {
       emails: emailStats.rows[0],
       calendar: calStats.rows[0],
       jobs: jobStats.rows[0],
-      tokens: tokenStats.rows[0],
-      uptime: '99.97%' // could be computed from job_logs in production
+      tokens: tokenStats.rows[0]
     });
   } catch (err) { next(err); }
 });

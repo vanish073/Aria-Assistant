@@ -3,6 +3,8 @@
 
 [build]
 builder = "NIXPACKS"
+# The web app is built with dev tools (Vite, TypeScript), so install them even when NODE_ENV=production
+buildCommand = "npm ci --include=dev && npm run build"
 
 [deploy]
 startCommand = "node src/server.js"

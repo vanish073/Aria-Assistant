@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS emails (
   requires_response BOOLEAN DEFAULT FALSE,
   deadline TIMESTAMPTZ,
   signals JSONB DEFAULT '{}',             -- facts from the headers: bulk, cc, starred, ...
+  promises_scanned BOOLEAN NOT NULL DEFAULT FALSE,
   detail_summary TEXT,                    -- full summary, written the first time it is asked for
   ai_model VARCHAR(100),
   ai_tokens_used INTEGER DEFAULT 0,
@@ -63,6 +64,43 @@ CREATE INDEX IF NOT EXISTS idx_emails_user_id ON emails(user_id);
 CREATE INDEX IF NOT EXISTS idx_emails_status ON emails(status);
 CREATE INDEX IF NOT EXISTS idx_emails_received_at ON emails(received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_emails_triage_label ON emails(triage_label);
+
+-- What the user taught Aria: points added to mail from a sender, a company or of one kind
+CREATE TABLE IF NOT EXISTS priority_rules (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope VARCHAR(20) NOT NULL,             -- sender | domain | label
+  value VARCHAR(255) NOT NULL,
+  points INTEGER NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(user_id, scope, value)
+);
+
+-- Promises found in mail by rules. For sent mail only the sentence is kept, never the message.
+CREATE TABLE IF NOT EXISTS promises (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  gmail_message_id VARCHAR(255) NOT NULL,
+  gmail_thread_id VARCHAR(255),
+  direction VARCHAR(10) NOT NULL,         -- mine | theirs
+  person_name VARCHAR(255),
+  person_address VARCHAR(500),
+  subject TEXT,
+  quote VARCHAR(300) NOT NULL,
+  due TIMESTAMPTZ,
+  made_at TIMESTAMPTZ NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'open', -- open | done | dismissed
+  UNIQUE(user_id, gmail_message_id, quote)
+);
+
+-- Sent messages already checked for promises, so each is read only once
+CREATE TABLE IF NOT EXISTS sent_scans (
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  gmail_message_id VARCHAR(255) NOT NULL,
+  gmail_thread_id VARCHAR(255),
+  sent_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (user_id, gmail_message_id)
+);
 
 -- Calendar events
 CREATE TABLE IF NOT EXISTS calendar_events (

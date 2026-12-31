@@ -38,6 +38,12 @@ jobs:
       - name: Tests
         run: npm test
 
+      - name: Type check the web app
+        run: npm run typecheck
+
+      - name: Build the web app
+        run: npm run build
+
       # 5 — Check that required env keys are listed in .env.example
       #     (guards against someone adding a new required var and forgetting to document it)
       - name: Validate .env.example completeness
