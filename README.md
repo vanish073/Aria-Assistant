@@ -108,16 +108,16 @@ What the numbers say so far:
 
 | | Result |
 |---|---|
-| Unit tests | 50, all passing; 69% of lines covered (agent 96%, planner 95%, priority, promises and scheduler 100%) |
-| Old one-shot chat | 2 of 9 questions right in the latest run (2 to 4 across runs), about 1,000 tokens and 1 s each |
-| Chat agent | 8 of 9 right; 1 to 7 AI calls and about 2,000 to 15,000 tokens a question; median answer 11 s, against 2 s in runs where Groq was less busy. Nearly all of that is waiting on Groq |
+| Unit tests | 60, all passing; 70% of lines covered (agent 98%, planner 95%, priority, promises and scheduler 100%) |
+| Old one-shot chat | 2 to 4 of 9 questions right across six runs, about 1,000 tokens and 1 s each |
+| Chat agent | 9 of 9 right in the latest run, but 5 to 9 across six runs of earlier and current versions; 1 to 8 AI calls and about 2,000 to 13,000 tokens a question; median answer 5 s, and up to 50 s when it has to wait for Groq's per-minute limit |
 | Quick questions such as “Summarize today” | Answered without AI: 0 tokens, under 0.5 s |
 | Landing page | 189 kB to load (95 kB script, 72 kB font); main content shown in 0.8 s on a throttled phone; layout shift 0.04 |
 | Day plan endpoint | About 16 ms one request at a time, about 100 ms with 10 at once (on a busy machine, so an upper bound) |
 
-The agent's score is from fixed patterns and one run. Reading its answers by hand: the one marked wrong (is Rahul late?) was
-right in words the patterns miss, and one marked right (did Anita's request get handled?) added a detail that is not in
-the mail. Check anything that matters against the email itself.
+Scores swing between runs, and fixed patterns miss things: in the latest run a draft marked right called the following
+Tuesday "tomorrow" (since fixed, and covered by unit tests only). The questions were also used to find and fix faults, so
+expect less on your own mail. Check anything that matters against the email itself.
 
 On Groq's free tier (100 requests and 200,000 tokens a day) that is roughly 30 agent questions a day, shared with email
 triage.

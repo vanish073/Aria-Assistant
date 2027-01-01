@@ -44,4 +44,12 @@ function findSlots({
   return slots;
 }
 
-module.exports = { findSlots };
+/** The stretch to search: one day (`on`, as YYYY-MM-DD) or the next `days`, always at least an hour from now */
+function searchWindow({ on, days = 7, timezone, now = Date.now() }) {
+  const soonest = now + 60 * 60_000;
+  const day = on ? DateTime.fromISO(on, { zone: timezone }).startOf('day') : null;
+  if (!day?.isValid) return { from: new Date(soonest), to: new Date(soonest + days * 24 * 60 * 60_000) };
+  return { from: new Date(Math.max(soonest, day.toMillis())), to: day.plus({ days: 1 }).toJSDate() };
+}
+
+module.exports = { findSlots, searchWindow };

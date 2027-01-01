@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { judgePriority, extractSignals, ruleTriage } = require('../src/agents/priority');
 const { parseTriageReply } = require('../src/agents/emailTriage');
 const { cleanBody, htmlToText } = require('../src/lib/emailText');
-const { findSlots } = require('../src/services/availability');
+const { findSlots, searchWindow } = require('../src/services/availability');
 const { matchIntent, buildDigest } = require('../src/services/digest');
 const { sanitizeActions, selectEmails } = require('../src/services/copilotService');
 
@@ -192,4 +192,14 @@ test('reads the first recipient, even when the name has a comma', () => {
   const { firstAddress } = require('../src/lib/emailText');
   assert.deepEqual(firstAddress('"Iyer, Meera" <m@x.com>, b@y.com'), { name: 'Iyer, Meera', address: 'm@x.com' });
   assert.deepEqual(firstAddress('b@y.com, c@z.com'), { name: 'b@y.com', address: 'b@y.com' });
+});
+
+test('a search for one day stays in that day, in the user’s timezone', () => {
+  const timezone = 'Asia/Kolkata', now = Date.parse('2026-12-22T05:00:00Z'); // 10:30 there
+  const iso = w => [w.from.toISOString(), w.to.toISOString()];
+  assert.deepEqual(iso(searchWindow({ on: '2026-12-24', timezone, now })), ['2026-12-23T18:30:00.000Z', '2026-12-24T18:30:00.000Z']);
+  assert.deepEqual(iso(searchWindow({ on: '2026-12-22', timezone, now })), ['2026-12-22T06:00:00.000Z', '2026-12-22T18:30:00.000Z'], 'today starts an hour from now');
+  const gone = searchWindow({ on: '2026-12-20', timezone, now });
+  assert.ok(gone.from >= gone.to);
+  assert.deepEqual(iso(searchWindow({ days: 1, timezone, now })), ['2026-12-22T06:00:00.000Z', '2026-12-23T06:00:00.000Z']);
 });
