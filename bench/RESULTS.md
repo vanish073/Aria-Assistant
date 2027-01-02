@@ -51,6 +51,6 @@
 | Slots that clashed, or fell outside working hours | 0 |
 | Times it said "nothing free" when a slot existed | 0 |
 | Correctly reported as fully booked | 1,008 |
-| Average time per search | 0.17 ms |
+| Average time per search | 0.11 ms |
 
 AI accuracy, output tokens and response times are not included: they need `npm run bench:live`.

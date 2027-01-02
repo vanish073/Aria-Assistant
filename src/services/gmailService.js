@@ -3,25 +3,10 @@ const { google } = require('googleapis');
 const { getAuthenticatedClient } = require('../lib/googleAuth');
 const { query } = require('../db/postgres');
 const { emailQueue } = require('../jobs/queues');
-const { htmlToText, cleanBody } = require('../lib/emailText');
-const { extractSignals, ruleTriage, judgePriority } = require('../agents/priority');
-
-/** Deadlines get closer: re-score emails that have one, so they rise as the date approaches */
-async function refreshPriorities(userId) {
-  const { rows } = await query(
-    `SELECT id, triage_label, requires_response, deadline, signals, triage_priority
-     FROM emails WHERE user_id = $1 AND deadline IS NOT NULL AND status <> 'archived'`,
-    [userId]
-  );
-  for (const e of rows) {
-    const { priority, reasons } = judgePriority({
-      label: e.triage_label, requiresResponse: e.requires_response, deadline: e.deadline, signals: e.signals || {}
-    });
-    if (priority === e.triage_priority) continue;
-    await query('UPDATE emails SET triage_priority = $1, priority_reasons = $2 WHERE id = $3',
-      [priority, JSON.stringify(reasons), e.id]);
-  }
-}
+const { cleanBody, messageText, parseAddress } = require('../lib/emailText');
+const { extractSignals, ruleTriage } = require('../agents/priority');
+const { rescore } = require('./teachService');
+const { scanReceived, scanSent } = require('./promiseService');
 
 /**
  * Fetch recent emails from Gmail and store in DB
@@ -65,25 +50,8 @@ async function syncGmailInbox(userId, maxResults = 50) {
       const subject = getHeader('Subject');
       const from = getHeader('From');
 
-      // Parse from header: "Name <email>"
-      const fromMatch = from.match(/^(.*?)\s*<(.+?)>$/);
-      const fromName = fromMatch ? fromMatch[1].replace(/"/g, '').trim() : from;
-      const fromAddress = fromMatch ? fromMatch[2] : from;
-
-      // Get body text
-      let bodyText = '';
-      let bodyHtml = '';
-      const extractText = (part) => {
-        if (part.mimeType === 'text/plain' && part.body?.data) {
-          bodyText += Buffer.from(part.body.data, 'base64').toString('utf8');
-        }
-        if (part.mimeType === 'text/html' && part.body?.data) {
-          bodyHtml += Buffer.from(part.body.data, 'base64').toString('utf8');
-        }
-        if (part.parts) part.parts.forEach(extractText);
-      };
-      if (msg.payload) extractText(msg.payload);
-      if (!bodyText.trim()) bodyText = htmlToText(bodyHtml);
+      const { name: fromName, address: fromAddress } = parseAddress(from);
+      const bodyText = messageText(msg.payload);
 
       // Gmail's own receive time; the Date header is sender-supplied and can be malformed
       const receivedAt = msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
@@ -116,7 +84,13 @@ async function syncGmailInbox(userId, maxResults = 50) {
     }
   }
 
-  await refreshPriorities(userId);
+  // Deadlines get closer and taught rules apply to new mail
+  await rescore(userId);
+
+  // Promises are an extra: a problem here must not stop the inbox from syncing
+  for (const scan of [scanReceived, scanSent]) {
+    try { await scan(userId); } catch (err) { console.error(`[Promises] ${scan.name} failed:`, err.message); }
+  }
 
   // Queue everything still pending, not just new mail, so emails that failed
   // earlier (e.g. Groq quota ran out) are picked up again.

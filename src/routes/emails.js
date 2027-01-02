@@ -4,6 +4,9 @@ const { query } = require('../db/postgres');
 const { syncGmailInbox } = require('../services/gmailService');
 const { triageEmails, saveTriage } = require('../agents/emailTriage');
 const { judgePriority } = require('../agents/priority');
+const { rescore } = require('../services/teachService');
+const { keyLine } = require('../agents/evidence');
+const { cleanBody } = require('../lib/emailText');
 const { isUuid, toInt } = require('../lib/validate');
 
 const router = express.Router();
@@ -21,7 +24,7 @@ router.get('/', async (req, res, next) => {
 
     if (label) { conditions.push(`triage_label = $${i++}`); filterParams.push(label); }
     if (status) { conditions.push(`status = $${i++}`); filterParams.push(status); }
-    else { conditions.push("status <> 'archived'"); }
+    else { conditions.push("status NOT IN ('archived', 'actioned')"); }
 
     // FIX: Keep filter params separate so count query uses the same params
     // without the pagination (limit/offset) appended.
@@ -80,7 +83,9 @@ router.get('/:id', async (req, res, next) => {
       [req.params.id, req.session.userId]
     );
     if (!result.rows.length) return res.status(404).json({ error: 'Email not found' });
-    res.json(result.rows[0]);
+    const { body_text, ...email } = result.rows[0];
+    const text = cleanBody(body_text, 10000, { paragraphs: true }) || email.snippet || '';
+    res.json({ ...email, text, key_line: keyLine(email, text) });
   } catch (err) { next(err); }
 });
 
@@ -97,6 +102,7 @@ router.post('/:id/triage', async (req, res, next) => {
     const triage = reply.results[0];
     if (!triage) return res.status(502).json({ error: 'The AI gave an unusable answer. Please try again.' });
     await saveTriage(req.params.id, triage, reply);
+    await rescore(req.session.userId);
 
     res.json({ ok: true, triage });
   } catch (err) { next(err); }

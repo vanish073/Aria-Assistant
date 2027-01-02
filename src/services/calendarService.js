@@ -2,7 +2,7 @@
 const { google } = require('googleapis');
 const { getAuthenticatedClient } = require('../lib/googleAuth');
 const { query } = require('../db/postgres');
-const { findSlots } = require('./availability');
+const { findSlots, searchWindow } = require('./availability');
 
 /**
  * Sync upcoming calendar events from Google Calendar
@@ -148,9 +148,9 @@ async function getBusy(userId, from, to, attendees = []) {
 }
 
 /** Suggest meeting slots that are free for everyone whose calendar is visible */
-async function suggestSlots(userId, { durationMin, days, attendees, timezone }) {
-  const from = new Date(Date.now() + 60 * 60 * 1000); // at least an hour's notice
-  const to = new Date(from.getTime() + days * 24 * 60 * 60 * 1000);
+async function suggestSlots(userId, { durationMin, days, on, attendees, timezone }) {
+  const { from, to } = searchWindow({ on, days, timezone });
+  if (from >= to) return { slots: [], hidden: [] }; // a day that has gone
   const { busy, hidden } = await getBusy(userId, from, to, attendees);
   return { slots: findSlots({ busy, from, to, durationMin, timezone }), hidden };
 }
